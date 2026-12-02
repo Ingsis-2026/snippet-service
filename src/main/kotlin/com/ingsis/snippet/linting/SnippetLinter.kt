@@ -51,7 +51,7 @@ class SnippetLinter(
         }
         val status = snippets.statusOf(snippet)
         repository.updateStatus(id, status)
-        withLogContext("status" to status) { log.info("Se linteó el snippet: {}", status) }
+        withLogContext("status" to status) { log.info("Resultado del linteo: {}", status) }
     }
 
     /**

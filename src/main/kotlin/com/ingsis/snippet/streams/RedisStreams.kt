@@ -141,9 +141,9 @@ class RedisSnippetQueue(
         if (snippetIds.isEmpty()) return
         withLogContext("stream" to stream, SNIPPET_ID to snippetIds.singleOrNull(), "snippets" to snippetIds.size) {
             if (snippetIds.size == 1) {
-                log.info("Se encoló el snippet en {}", stream)
+                log.info("Se encoló el snippet para {}lo ({})", verbOf(stream), stream)
             } else {
-                log.info("Se encolaron {} snippets en {}", snippetIds.size, stream)
+                log.info("Se encolaron {} snippets para {}los ({})", snippetIds.size, verbOf(stream), stream)
             }
         }
     }
@@ -286,11 +286,13 @@ class RedisSnippetWorker(
             skip(delivery, id)
             return true
         }
-        log.info("Se toma el snippet del stream {} (intento {})", stream, delivery.failedAttempts + 1)
+        log.info("→ Toma de la cola un snippet para {} (intento {})", verbOf(stream), delivery.failedAttempts + 1)
+        val started = System.nanoTime()
         return try {
             process(id)
             acknowledge(delivery.record.id)
             backoff.reset()
+            log.info("← Terminó de {} el snippet ({} ms)", verbOf(stream), (System.nanoTime() - started) / 1_000_000)
             true
         } catch (e: RuntimeException) {
             NewRelic.noticeError(e)
@@ -406,6 +408,14 @@ private fun traceHeaders(): Map<String, String> {
 /** Los headers de trace que trae un mensaje: todos sus campos menos los que son del worker y el id del pedido. */
 private fun traceHeadersOf(fields: Map<String, String>) =
     ConcurrentHashMapHeaders.buildFromFlatMap(HeaderType.MESSAGE, fields - setOf(SNIPPET_ID, ATTEMPTS, DEFERRALS, REQUEST_ID))
+
+/** Para qué es [stream], para los logs: `lint-requests` → lintear, `format-requests` → formatear. */
+private fun verbOf(stream: String) =
+    when {
+        "lint" in stream -> "lintear"
+        "format" in stream -> "formatear"
+        else -> "procesar"
+    }
 
 /** El id del pedido que se está atendiendo, para guardarlo en un mensaje; vacío si no se está atendiendo ninguno. */
 private fun requestIdField(): Map<String, String> = MDC.get(REQUEST_ID)?.let { mapOf(REQUEST_ID to it) }.orEmpty()

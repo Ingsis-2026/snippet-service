@@ -37,16 +37,17 @@ class OutgoingCallLoggingTest {
             .retrieve()
             .toBodilessEntity()
 
-    private fun CapturedOutput.callLine() = out.lines().single { "Llamado a " in it }
+    private fun CapturedOutput.line(text: String) = out.lines().single { text in it }
 
     @Test
-    fun `un llamado que responde queda con el servicio, el metodo, la ruta y el status`(output: CapturedOutput) {
+    fun `un llamado deja a quien se le pidio que y despues lo que respondio`(output: CapturedOutput) {
         server.expect(requestTo("http://asset-service:8080/v1/asset/snippets/abc")).andRespond(withSuccess())
 
         get("http://asset-service:8080/v1/asset/snippets/abc")
 
-        val line = output.callLine()
-        assertTrue("Llamado a asset-service:8080: GET /v1/asset/snippets/abc -> 200 (" in line, line)
+        val asked = output.out.indexOf("→ Le pide a asset-service: leer el código")
+        val answered = output.out.indexOf("← asset-service respondió 200 (")
+        assertTrue(asked in 0 until answered, output.out)
     }
 
     @Test
@@ -55,8 +56,8 @@ class OutgoingCallLoggingTest {
 
         get("https://tenant.auth0.com/api/v2/users?q=ana")
 
-        val line = output.callLine()
-        assertTrue("GET /api/v2/users -> 200" in line && "q=ana" !in line, line)
+        assertTrue("q=ana" !in output.line("→ Le pide a Auth0: buscar usuarios"))
+        output.line("← Auth0 respondió 200 (")
     }
 
     @Test
@@ -65,8 +66,8 @@ class OutgoingCallLoggingTest {
 
         runCatching { get("http://language-service:8080/lint") }
 
-        val line = output.callLine()
-        assertTrue("WARN" in line && "-> 503 (" in line, line)
+        val line = output.line("← language-service respondió 503 (")
+        assertTrue("WARN" in line, line)
     }
 
     @Test
@@ -75,7 +76,7 @@ class OutgoingCallLoggingTest {
 
         assertThrows<ResourceAccessException> { get("http://permission-service:8080/permissions") }
 
-        val line = output.callLine()
-        assertTrue("WARN" in line && "-> sin respuesta" in line && "Connection refused" in line, line)
+        val line = output.line("← permission-service no respondió (")
+        assertTrue("WARN" in line && "Connection refused" in line, line)
     }
 }
