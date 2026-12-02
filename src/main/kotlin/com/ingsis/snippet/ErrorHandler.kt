@@ -2,6 +2,7 @@ package com.ingsis.snippet
 
 import com.ingsis.snippet.clients.AlreadyHasAccessException
 import com.ingsis.snippet.clients.UnsupportedLanguageException
+import com.ingsis.snippet.observability.withLogContext
 import com.ingsis.snippet.rules.ConflictingRulesException
 import com.ingsis.snippet.rules.InvalidRuleValueException
 import com.ingsis.snippet.rules.UnknownRuleException
@@ -22,12 +23,17 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.client.RestClientException
 
+/**
+ * Cada pedido rechazado (4xx) deja en el log, en INFO y con el `requestId`, por qué se lo rechazó: la línea del
+ * pedido ([com.ingsis.snippet.observability.AccessLogFilter]) solo dice el status. Los 5xx van en ERROR o WARN con
+ * la excepción entera.
+ */
 @RestControllerAdvice
 class ErrorHandler {
     /** US1: se le informa al usuario qué regla incumplió y en qué línea y columna. */
     @ExceptionHandler(InvalidSnippetException::class)
     fun invalidSnippet(e: InvalidSnippetException): ProblemDetail =
-        ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.message).apply {
+        withLogContext("errors" to e.errors.size) { rejected(HttpStatus.UNPROCESSABLE_CONTENT, e) }.apply {
             setProperty("errors", e.errors)
         }
 
@@ -39,16 +45,24 @@ class ErrorHandler {
         InvalidRuleValueException::class,
         ConflictingRulesException::class,
     )
-    fun badRequest(e: RuntimeException): ProblemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.message)
+    fun badRequest(e: RuntimeException): ProblemDetail = rejected(HttpStatus.BAD_REQUEST, e)
 
     @ExceptionHandler(SnippetNotFoundException::class, TestCaseNotFoundException::class)
-    fun notFound(e: RuntimeException): ProblemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.message)
+    fun notFound(e: RuntimeException): ProblemDetail = rejected(HttpStatus.NOT_FOUND, e)
 
     @ExceptionHandler(NotOwnerException::class, NoAccessException::class)
-    fun forbidden(e: RuntimeException): ProblemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.message)
+    fun forbidden(e: RuntimeException): ProblemDetail = rejected(HttpStatus.FORBIDDEN, e)
 
     @ExceptionHandler(AlreadyHasAccessException::class)
-    fun conflict(e: RuntimeException): ProblemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.message)
+    fun conflict(e: RuntimeException): ProblemDetail = rejected(HttpStatus.CONFLICT, e)
+
+    private fun rejected(
+        status: HttpStatus,
+        e: RuntimeException,
+    ): ProblemDetail {
+        log.info("Se rechazó el pedido con {}: {}", status.value(), e.message)
+        return ProblemDetail.forStatusAndDetail(status, e.message)
+    }
 
     /**
      * Otro servicio, o asset-service al guardar o leer el código, no respondió o respondió con un error que no

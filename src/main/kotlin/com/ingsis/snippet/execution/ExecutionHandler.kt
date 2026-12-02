@@ -4,6 +4,8 @@ import com.ingsis.snippet.CorsProperties
 import com.ingsis.snippet.READ_SNIPPETS
 import com.ingsis.snippet.clients.CodeError
 import com.ingsis.snippet.clients.RunOutcome
+import com.ingsis.snippet.observability.REQUEST_ID
+import com.ingsis.snippet.observability.RequestIdHandshakeInterceptor
 import com.ingsis.snippet.observability.USER
 import com.ingsis.snippet.observability.withLogContext
 import com.ingsis.snippet.scopeAuthority
@@ -129,16 +131,18 @@ class ExecutionHandler(
         message: TextMessage,
     ) {
         val run = runs[session.id] ?: return
-        val request =
-            try {
-                jsonMapper.readValue(message.payload, BrowserMessage::class.java)
-            } catch (e: JacksonException) {
-                return fail(run, "Mensaje inválido")
+        withLogContext(REQUEST_ID to session.attributes[REQUEST_ID]) {
+            val request =
+                try {
+                    jsonMapper.readValue(message.payload, BrowserMessage::class.java)
+                } catch (e: JacksonException) {
+                    return fail(run, "Mensaje inválido")
+                }
+            when (request.type) {
+                "start" -> start(run, request)
+                "input" -> input(run, request)
+                else -> fail(run, "Tipo de mensaje desconocido: ${request.type}")
             }
-        when (request.type) {
-            "start" -> start(run, request)
-            "input" -> input(run, request)
-            else -> fail(run, "Tipo de mensaje desconocido: ${request.type}")
         }
     }
 
@@ -166,24 +170,27 @@ class ExecutionHandler(
         if (!jwt.canRead()) return fail(run, "El token no tiene permiso para correr snippets")
         val userId = jwt.subject ?: return fail(run, "El token no es válido")
         val snippetId = request.snippetId ?: return fail(run, "Falta el snippet")
-        try {
-            val snippet = access.requireReader(snippetId, userId)
-            val test = request.testId?.let { tests.toRun(snippetId, it) }
-            val code = contents.load(snippetId)
-            val execution =
-                ExecutionRequest(code, snippet.language, snippet.version, test?.inputs ?: emptyList(), interactive = test == null)
-            run.remote = executor.start(execution, Relay(run, snippetId, test))
-        } catch (e: SnippetNotFoundException) {
-            fail(run, e.message!!)
-        } catch (e: NoAccessException) {
-            fail(run, e.message!!)
-        } catch (e: TestCaseNotFoundException) {
-            fail(run, e.message!!)
-        } catch (e: LanguageUnavailableException) {
-            fail(run, e.message!!)
-        } catch (e: RuntimeException) {
-            withLogContext(USER to userId, "snippetId" to snippetId) { log.error("No se pudo empezar la ejecución del snippet", e) }
-            fail(run, "No se pudo empezar la ejecución")
+        withLogContext(USER to userId, "snippetId" to snippetId, "testId" to request.testId) {
+            try {
+                val snippet = access.requireReader(snippetId, userId)
+                val test = request.testId?.let { tests.toRun(snippetId, it) }
+                val code = contents.load(snippetId)
+                val execution =
+                    ExecutionRequest(code, snippet.language, snippet.version, test?.inputs ?: emptyList(), interactive = test == null)
+                run.remote = executor.start(execution, Relay(run, snippetId, test))
+                log.info(if (test == null) "Empieza la ejecución del snippet" else "Empieza la ejecución de un test del snippet")
+            } catch (e: SnippetNotFoundException) {
+                fail(run, e.message!!)
+            } catch (e: NoAccessException) {
+                fail(run, e.message!!)
+            } catch (e: TestCaseNotFoundException) {
+                fail(run, e.message!!)
+            } catch (e: LanguageUnavailableException) {
+                fail(run, e.message!!)
+            } catch (e: RuntimeException) {
+                log.error("No se pudo empezar la ejecución del snippet", e)
+                fail(run, "No se pudo empezar la ejecución")
+            }
         }
     }
 
@@ -201,6 +208,7 @@ class ExecutionHandler(
         run: Run,
         message: String,
     ) {
+        log.info("Se corta la ejecución: {}", message)
         run.remote?.cancel()
         finish(run, FailureMessage(message), CloseStatus.POLICY_VIOLATION)
     }
@@ -239,12 +247,18 @@ class ExecutionHandler(
 
         override fun inputRequest(message: String) = send(run, InputRequestMessage(message))
 
-        override fun done(error: CodeError?) {
-            val passed = test?.let { record(it, RunOutcome(outputs.toList(), error)) }
-            finish(run, DoneMessage(error, passed), CloseStatus.NORMAL)
-        }
+        override fun done(error: CodeError?) =
+            inContext {
+                val passed = test?.let { record(it, RunOutcome(outputs.toList(), error)) }
+                withLogContext("failed" to (error != null), "passed" to passed) { log.info("Terminó la ejecución del snippet") }
+                finish(run, DoneMessage(error, passed), CloseStatus.NORMAL)
+            }
 
-        override fun failure(message: String) = finish(run, FailureMessage(message), CloseStatus.SERVER_ERROR)
+        override fun failure(message: String) =
+            inContext {
+                log.warn("language-service no pudo terminar la ejecución: {}", message)
+                finish(run, FailureMessage(message), CloseStatus.SERVER_ERROR)
+            }
 
         /** Si no se puede guardar (por ejemplo, borraron el test mientras corría), igual se dice si pasó. */
         private fun record(
@@ -254,10 +268,14 @@ class ExecutionHandler(
             try {
                 tests.record(snippetId, test.id, outcome)
             } catch (e: RuntimeException) {
-                withLogContext("snippetId" to snippetId, "testId" to test.id) { log.warn("No se pudo guardar el resultado del test", e) }
+                log.warn("No se pudo guardar el resultado del test", e)
             }
             return outcome.passes(test.expected)
         }
+
+        /** Lo de language-service llega en sus hilos, sin MDC: se le pone el del pedido que abrió la ejecución. */
+        private fun inContext(block: () -> Unit) =
+            withLogContext(REQUEST_ID to run.session.attributes[REQUEST_ID], "snippetId" to snippetId, "testId" to test?.id, block = block)
     }
 
     private companion object {
@@ -278,6 +296,9 @@ class ExecutionSocketConfig(
     private val cors: CorsProperties,
 ) : WebSocketConfigurer {
     override fun registerWebSocketHandlers(registry: WebSocketHandlerRegistry) {
-        registry.addHandler(handler, "/execution").setAllowedOrigins(*cors.allowedOrigins.toTypedArray())
+        registry
+            .addHandler(handler, "/execution")
+            .setAllowedOrigins(*cors.allowedOrigins.toTypedArray())
+            .addInterceptors(RequestIdHandshakeInterceptor())
     }
 }
