@@ -6,6 +6,8 @@ import com.ingsis.snippet.snippets.SnippetRepository
 import com.ingsis.snippet.snippets.SnippetService
 import com.ingsis.snippet.snippets.ValidityStatus
 import com.ingsis.snippet.storage.ContentStore
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
@@ -52,17 +54,30 @@ class SnippetFormatter(
      * el worker no dé el mensaje por procesado y lo reintente.
      */
     fun format(id: UUID) {
-        val snippet = repository.findById(id).getOrNull() ?: return
+        val snippet = repository.findById(id).getOrNull()
+        if (snippet == null) {
+            log.info("El snippet ya no existe: no hay nada que formatear")
+            return
+        }
         val original = contents.load(id)
         val formatted = snippets.formatted(snippet, original)
         if (formatted != original) {
-            if (contents.load(id) != original) return
+            if (contents.load(id) != original) {
+                log.info("No se guarda el formateo: el owner cambió el código mientras se formateaba")
+                return
+            }
             repository.updateStatus(id, ValidityStatus.PENDING)
             contents.save(id, formatted)
-        } else if (snippet.status != ValidityStatus.PENDING) {
-            return
+            log.info("Se formateó el snippet y se guardó el código formateado")
+        } else {
+            log.info("El snippet ya estaba formateado")
+            if (snippet.status != ValidityStatus.PENDING) return
         }
         lintQueue.enqueue(listOf(id))
+    }
+
+    private companion object {
+        val log: Logger = LoggerFactory.getLogger(SnippetFormatter::class.java)
     }
 }
 

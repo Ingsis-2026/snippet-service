@@ -71,8 +71,9 @@ class TestCaseService(
         data: TestCaseData,
     ): TestCaseResponse {
         val snippet = access.requireOwner(snippetId, userId)
-        val test = TestCase(snippet, data.name, data.inputs.toMutableList(), data.outputs.toMutableList())
-        return repository.save(test).toResponse()
+        val test = repository.save(TestCase(snippet, data.name, data.inputs.toMutableList(), data.outputs.toMutableList()))
+        withLogContext("snippetId" to snippetId, "testId" to test.id) { log.info("Se creó un test del snippet") }
+        return test.toResponse()
     }
 
     /** Los tests los ve cualquiera que pueda ver el snippet, incluido alguien a quien se lo compartieron (US7). */
@@ -102,6 +103,9 @@ class TestCaseService(
         val test = find(testId, snippetId)
         val outcome = languageClient.run(contents.load(snippetId), snippet.language, snippet.version, test.inputs.toList())
         val passed = test.record(outcome)
+        withLogContext("snippetId" to snippetId, "testId" to testId, "passed" to passed) {
+            log.info(if (passed) "Se corrió el test: pasó" else "Se corrió el test: falló")
+        }
         return TestRunResponse(passed, test.outputs.toList(), outcome.outputs, outcome.error)
     }
 
@@ -130,6 +134,7 @@ class TestCaseService(
         test.status = TestStatus.PENDING
         // Si se estaba corriendo por un update del snippet, era con los inputs y outputs anteriores.
         test.pendingRun = null
+        withLogContext("snippetId" to snippetId, "testId" to testId) { log.info("Se actualizó un test del snippet") }
         return test.toResponse()
     }
 
@@ -142,6 +147,7 @@ class TestCaseService(
     ) {
         access.requireOwner(snippetId, userId)
         repository.delete(find(testId, snippetId))
+        withLogContext("snippetId" to snippetId, "testId" to testId) { log.info("Se borró un test del snippet") }
     }
 
     /** Los tests se borran con su snippet, en la misma transacción que lo borra. */
@@ -199,6 +205,8 @@ class TestCaseService(
                     val status = if (outcome.passes(test.expected)) TestStatus.PASSED else TestStatus.FAILED
                     if (repository.recordRun(test.id, event.revision, status) == 0) {
                         log.info("Se descartó el resultado del test: el snippet o el test cambiaron mientras corría")
+                    } else {
+                        withLogContext("status" to status) { log.info("Se corrió el test automáticamente: {}", status) }
                     }
                 } catch (e: RuntimeException) {
                     log.warn("No se pudo correr el test", e)

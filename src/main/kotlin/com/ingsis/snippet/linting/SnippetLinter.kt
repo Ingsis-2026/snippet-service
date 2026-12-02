@@ -1,10 +1,13 @@
 package com.ingsis.snippet.linting
 
+import com.ingsis.snippet.observability.withLogContext
 import com.ingsis.snippet.rules.LintingRulesChangedEvent
 import com.ingsis.snippet.snippets.SnippetCreatedEvent
 import com.ingsis.snippet.snippets.SnippetRepository
 import com.ingsis.snippet.snippets.SnippetService
 import com.ingsis.snippet.snippets.SnippetUpdatedEvent
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
@@ -41,8 +44,14 @@ class SnippetLinter(
      * que el worker no dé el mensaje por procesado y lo reintente.
      */
     fun lint(id: UUID) {
-        val snippet = repository.findById(id).getOrNull() ?: return
-        repository.updateStatus(id, snippets.statusOf(snippet))
+        val snippet = repository.findById(id).getOrNull()
+        if (snippet == null) {
+            log.info("El snippet ya no existe: no hay nada que lintear")
+            return
+        }
+        val status = snippets.statusOf(snippet)
+        repository.updateStatus(id, status)
+        withLogContext("status" to status) { log.info("Se linteó el snippet: {}", status) }
     }
 
     /**
@@ -51,6 +60,10 @@ class SnippetLinter(
      */
     fun giveUp(id: UUID) {
         repository.markError(id)
+    }
+
+    private companion object {
+        val log: Logger = LoggerFactory.getLogger(SnippetLinter::class.java)
     }
 }
 
