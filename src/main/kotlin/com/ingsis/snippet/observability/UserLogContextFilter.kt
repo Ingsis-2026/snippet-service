@@ -30,6 +30,8 @@ class UserLogContextFilter(
     ) {
         val user = (SecurityContextHolder.getContext().authentication?.principal as? Jwt)?.subject
         user?.let(telemetry::setUser)
+        // Para la línea del pedido, que se escribe en AccessLogFilter cuando este filtro ya sacó al usuario del MDC.
+        user?.let { request.setAttribute(USER, it) }
         withLogContext(USER to user) { chain.doFilter(request, response) }
     }
 }

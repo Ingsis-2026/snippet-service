@@ -25,7 +25,8 @@ class ClientsConfig {
 
     /**
      * Prototype porque el builder es mutable: cada cliente arma el suyo con su propia URL base. Todos le pasan
-     * el `requestId` a los servicios internos ([RequestIdForwarding]) y tienen timeouts ([TimeoutsByService]).
+     * el `requestId` a los servicios internos ([RequestIdForwarding]), dejan cada llamado en el log
+     * ([OutgoingCallLogging]) y tienen timeouts ([TimeoutsByService]).
      */
     @Bean
     @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
@@ -38,4 +39,5 @@ class ClientsConfig {
             .builder()
             .requestFactory(timeouts)
             .requestInterceptor(RequestIdForwarding(listOf(permissionUrl, languageUrl)))
+            .requestInterceptor(OutgoingCallLogging())
 }

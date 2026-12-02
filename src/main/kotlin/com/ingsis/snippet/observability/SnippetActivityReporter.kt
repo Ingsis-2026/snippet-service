@@ -4,6 +4,8 @@ import com.ingsis.snippet.snippets.SnippetCreatedEvent
 import com.ingsis.snippet.snippets.SnippetDeletedEvent
 import com.ingsis.snippet.snippets.SnippetSharedEvent
 import com.ingsis.snippet.snippets.SnippetUpdatedEvent
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import org.springframework.transaction.event.TransactionPhase
 import org.springframework.transaction.event.TransactionalEventListener
@@ -14,7 +16,8 @@ import java.util.UUID
  * quién. Con eso se ve cuántos se crean y se borran por hora, y se distingue un snippet que se borró de uno que
  * desapareció (ver [InventoryReporter]).
  *
- * Se reporta recién cuando la transacción quedó guardada: un create que falla no es actividad.
+ * Se reporta recién cuando la transacción quedó guardada: un create que falla no es actividad. Cada cambio queda
+ * también en el log (INFO), con el `requestId` del pedido que lo hizo.
  */
 @Component
 class SnippetActivityReporter(
@@ -51,10 +54,22 @@ class SnippetActivityReporter(
         snippetId: UUID,
         ownerId: String,
         vararg details: Pair<String, String>,
-    ) = telemetry.recordEvent(
-        ACTIVITY_EVENT,
-        mapOf("action" to action, "snippetId" to snippetId.toString(), "ownerId" to ownerId) + details,
-    )
+    ) {
+        val attributes = mapOf("action" to action, "snippetId" to snippetId.toString(), "ownerId" to ownerId) + details
+        telemetry.recordEvent(ACTIVITY_EVENT, attributes)
+        withLogContext(*attributes.toList().toTypedArray()) { log.info(MESSAGES.getValue(action)) }
+    }
+
+    private companion object {
+        val log: Logger = LoggerFactory.getLogger(SnippetActivityReporter::class.java)
+        val MESSAGES =
+            mapOf(
+                "created" to "Se creó el snippet",
+                "updated" to "Se actualizó el snippet",
+                "deleted" to "Se borró el snippet",
+                "shared" to "Se compartió el snippet",
+            )
+    }
 }
 
 const val ACTIVITY_EVENT = "SnippetActivity"

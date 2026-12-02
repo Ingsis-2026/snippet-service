@@ -1,5 +1,8 @@
 package com.ingsis.snippet.rules
 
+import com.ingsis.snippet.observability.withLogContext
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -79,6 +82,9 @@ class RuleService(
         }
         requireCompatible(type, saved.values)
         repository.saveAll(saved.values)
+        withLogContext("ruleType" to type, "changes" to changes.size) {
+            log.info("Se guardaron las reglas del usuario: {} cambios en las de {}", changes.size, type)
+        }
         if (changes.isNotEmpty()) {
             events.publishEvent(
                 when (type) {
@@ -115,5 +121,9 @@ class RuleService(
             .values
             .firstOrNull { it.size > 1 }
             ?.let { conflicting -> throw ConflictingRulesException(conflicting.map { it.key }) }
+    }
+
+    private companion object {
+        val log: Logger = LoggerFactory.getLogger(RuleService::class.java)
     }
 }

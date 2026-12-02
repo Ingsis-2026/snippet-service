@@ -138,6 +138,18 @@ class RedisSnippetQueue(
                 properties.trimming(),
             )
         }
+        if (snippetIds.isEmpty()) return
+        withLogContext("stream" to stream, SNIPPET_ID to snippetIds.singleOrNull(), "snippets" to snippetIds.size) {
+            if (snippetIds.size == 1) {
+                log.info("Se encoló el snippet en {}", stream)
+            } else {
+                log.info("Se encolaron {} snippets en {}", snippetIds.size, stream)
+            }
+        }
+    }
+
+    private companion object {
+        val log: Logger = LoggerFactory.getLogger(RedisSnippetQueue::class.java)
     }
 }
 
@@ -274,6 +286,7 @@ class RedisSnippetWorker(
             skip(delivery, id)
             return true
         }
+        log.info("Se toma el snippet del stream {} (intento {})", stream, delivery.failedAttempts + 1)
         return try {
             process(id)
             acknowledge(delivery.record.id)
