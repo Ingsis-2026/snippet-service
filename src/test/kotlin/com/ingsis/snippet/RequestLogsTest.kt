@@ -50,7 +50,7 @@ class RequestLogsTest(
 
     private fun CapturedOutput.logLine(message: String) = out.lines().single { it.endsWith(message) }
 
-    private fun CapturedOutput.accessLine(request: String) = out.lines().single { "$request (" in it }
+    private fun CapturedOutput.line(text: String) = out.lines().single { text in it }
 
     private fun create() =
         mockMvc.post("/snippets") {
@@ -61,11 +61,16 @@ class RequestLogsTest(
         }
 
     @Test
-    fun `crear un snippet deja la linea del pedido con el usuario y el id`(output: CapturedOutput) {
+    fun `crear un snippet deja una linea al llegar, con para que es, y otra al responder con el usuario`(output: CapturedOutput) {
         create().andExpect { status { isCreated() } }
 
-        val line = output.accessLine("POST /snippets -> 201")
-        listOf("requestId=abc-123", "user=auth0|ana", "method=POST", "status=201", "durationMs=").forEach { assertTrue(it in line, line) }
+        assertTrue("requestId=abc-123" in output.line("→ Llega POST /snippets: crear un snippet"))
+        val response = output.line("← Responde 201 (")
+        listOf("requestId=abc-123", "user=auth0|ana", "method=POST", "path=/snippets", "status=201", "durationMs=").forEach {
+            assertTrue(it in response, response)
+        }
+        val order = listOf("→ Llega POST /snippets", "Se creó el snippet", "← Responde 201").map { output.out.indexOf(it) }
+        assertEquals(order.sorted(), order, "se loguean en el orden en que pasan")
     }
 
     @Test
@@ -88,21 +93,21 @@ class RequestLogsTest(
             }.andExpect { status { isNotFound() } }
 
         assertTrue("requestId=abc-123" in output.out.lines().single { "Se rechazó el pedido con 404" in it })
-        assertTrue("requestId=abc-123" in output.accessLine("GET /snippets/$id -> 404"))
+        assertTrue("requestId=abc-123" in output.line("← Responde 404 ("))
     }
 
     @Test
     fun `un pedido sin token tambien queda en el log`(output: CapturedOutput) {
         mockMvc.get("/snippets") { header(REQUEST_ID_HEADER, "abc-123") }
 
-        assertTrue("requestId=abc-123" in output.accessLine("GET /snippets -> 401"))
+        assertTrue("requestId=abc-123" in output.line("← Responde 401 ("))
     }
 
     @Test
     fun `el health check no se loguea`(output: CapturedOutput) {
         mockMvc.get("/actuator/health")
 
-        assertTrue(output.out.lines().none { "/actuator/health ->" in it })
+        assertTrue(output.out.lines().none { "/actuator/health" in it && ("→ Llega" in it || "← Responde" in it) })
     }
 
     @Test

@@ -11,13 +11,14 @@ import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
 
 /**
- * Una línea en el log por cada pedido que atiende el servicio: método, ruta, status, cuánto tardó y quién lo hizo.
- * Con el `requestId` en el MDC, es lo que permite seguir un pedido por todos los servicios: buscando su id aparece
- * una línea en nginx, esta, una por cada llamado a otro servicio ([com.ingsis.snippet.clients.OutgoingCallLogging])
- * y la de cada servicio interno por el que pasó, aunque haya salido bien.
+ * Dos líneas en el log por cada pedido que atiende el servicio: una cuando llega (`→ Llega POST /snippets: crear
+ * un snippet`) y otra cuando responde (`← Responde 201 (230 ms)`, con el método, la ruta y el usuario en el MDC).
+ * Todo lo que pasa mientras se atiende queda entre las dos, incluidos los llamados a otros servicios
+ * ([com.ingsis.snippet.clients.OutgoingCallLogging]) y las líneas que esos servicios escriben con el mismo
+ * `requestId`: buscando el id de un pedido se lee de arriba a abajo cómo pasó por todos los servicios.
  *
- * INFO para todo lo que se respondió, incluidos los 4xx (un snippet inválido o sin permiso es una respuesta
- * esperada), y WARN para los 5xx. Si el pedido termina con una excepción que nadie atrapó, se loguea como 500.
+ * La de la respuesta va en INFO, incluidos los 4xx (un snippet inválido o sin permiso es una respuesta esperada),
+ * y en WARN si es un 5xx. Si el pedido termina con una excepción que nadie atrapó, se loguea como 500.
  *
  * Corre justo después de [RequestIdFilter], antes que Spring Security: un pedido rechazado por el token también
  * queda en el log. Por eso el usuario no está en el MDC cuando se escribe la línea (lo pone y lo saca
@@ -34,6 +35,10 @@ class AccessLogFilter : OncePerRequestFilter() {
         response: HttpServletResponse,
         chain: FilterChain,
     ) {
+        val method = request.method
+        val path = request.requestURI + request.queryString?.let { "?$it" }.orEmpty()
+        val description = ROUTES.describe(method, request.requestURI)?.let { ": $it" }.orEmpty()
+        withLogContext("method" to method, "path" to path) { log.info("→ Llega {} {}{}", method, path, description) }
         val started = System.nanoTime()
         var failed = false
         try {
@@ -44,18 +49,17 @@ class AccessLogFilter : OncePerRequestFilter() {
         } finally {
             val status = if (failed) HttpServletResponse.SC_INTERNAL_SERVER_ERROR else response.status
             val durationMs = (System.nanoTime() - started) / 1_000_000
-            val path = request.requestURI + request.queryString?.let { "?$it" }.orEmpty()
             withLogContext(
                 USER to request.getAttribute(USER),
-                "method" to request.method,
+                "method" to method,
                 "path" to path,
                 "status" to status,
                 "durationMs" to durationMs,
             ) {
                 if (status >= 500) {
-                    log.warn("{} {} -> {} ({} ms)", request.method, path, status, durationMs)
+                    log.warn("← Responde {} ({} ms)", status, durationMs)
                 } else {
-                    log.info("{} {} -> {} ({} ms)", request.method, path, status, durationMs)
+                    log.info("← Responde {} ({} ms)", status, durationMs)
                 }
             }
         }
